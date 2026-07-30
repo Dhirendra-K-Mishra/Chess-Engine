@@ -47,12 +47,14 @@ enum Square {
 #define get_move_castling(move)  ((move >> 23) & 0x1)
 
 struct MoveList {
-    int moves[256];
-    int count;
+    static constexpr int MAX_MOVES = 256;
+    int moves[MAX_MOVES]{};
+    int count = 0;
 };
 
 inline void add_move(MoveList *move_list, int move) {
-    if (move_list->count < 256) {
+    if (move_list != nullptr && move_list->count >= 0 &&
+        move_list->count < MoveList::MAX_MOVES) {
         move_list->moves[move_list->count] = move;
         move_list->count++;
     }

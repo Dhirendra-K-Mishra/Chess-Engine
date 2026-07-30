@@ -1,5 +1,7 @@
 #include "board.h"
 
+#include <mutex>
+
 const U64 rook_magic_numbers[64] = {
     0x8a80104000800020ULL, 0x140002000100040ULL, 0x2801880a0017001ULL, 0x100081001000420ULL,
     0x200020010080420ULL, 0x3001c0002010008ULL, 0x8480008002000100ULL, 0x2080088004402900ULL,
@@ -220,6 +222,10 @@ U64 Board::get_king_attacks(U64 king) {
 }
 
 U64 mask_rook_attacks(int square) {
+    if (!is_valid_square(square)) {
+        return 0ULL;
+    }
+
     U64 attacks = 0ULL;
     
     // Calculate the rank (0-7) and file (0-7) of the given square
@@ -236,6 +242,10 @@ U64 mask_rook_attacks(int square) {
 }
 
 U64 mask_bishop_attacks(int square) {
+    if (!is_valid_square(square)) {
+        return 0ULL;
+    }
+
     U64 attacks = 0ULL;
     
     int r = square / 8;
@@ -253,16 +263,23 @@ U64 mask_bishop_attacks(int square) {
 U64 set_occupancy(int index, int bits_in_mask, U64 mask) {
     U64 occupancy = 0ULL;
 
+    if (bits_in_mask < 0 || bits_in_mask > 64) {
+        return occupancy;
+    }
+
     // Loop through the number of bits in our relevant mask
     for (int i = 0; i < bits_in_mask; i++) {
         // Find the index of the first '1' bit in the mask
-        int square = get_lsb_index(mask);
+        const int square = get_lsb_index(mask);
+        if (square < 0) {
+            return occupancy;
+        }
 
         // Turn that bit off in the mask so we don't count it again
         clear_bit(mask, square);
 
         // If the i-th bit of our 'index' number is 1, place a blocker on the square
-        if (index & (1 << i)) {
+        if ((static_cast<U64>(static_cast<unsigned int>(index)) & (1ULL << i)) != 0ULL) {
             occupancy |= (1ULL << square);
         }
     }
@@ -271,6 +288,10 @@ U64 set_occupancy(int index, int bits_in_mask, U64 mask) {
 }
 
 U64 rook_attacks_on_the_fly(int square, U64 block) {
+    if (!is_valid_square(square)) {
+        return 0ULL;
+    }
+
     U64 attacks = 0ULL;
     int r = square / 8;
     int f = square % 8;
@@ -300,6 +321,10 @@ U64 rook_attacks_on_the_fly(int square, U64 block) {
 }
 
 U64 bishop_attacks_on_the_fly(int square, U64 block) {
+    if (!is_valid_square(square)) {
+        return 0ULL;
+    }
+
 
     U64 attacks = 0ULL;
     int r = square / 8;
@@ -330,6 +355,10 @@ U64 bishop_attacks_on_the_fly(int square, U64 block) {
 }
 
 U64 Board::get_magic_rook_attacks(int square, U64 blockers) {
+    if (!is_valid_square(square)) {
+        return 0ULL;
+    }
+
     // 1. Get the pre-calculated mask for this square
     U64 mask = rook_masks[square];
     
@@ -338,24 +367,31 @@ U64 Board::get_magic_rook_attacks(int square, U64 blockers) {
     
     // 3. The Magic Hash Equation
     int relevant_bits = count_bits(mask);
-    int magic_index = (int)((relevant_blockers * rook_magic_numbers[square]) >> (64 - relevant_bits));
+    const int magic_index = static_cast<int>((relevant_blockers * rook_magic_numbers[square]) >> (64 - relevant_bits));
     
-    // 4. Boom. Instant lookup.
-    return rook_attacks[square][magic_index];
+    return magic_index >= 0 && magic_index < 4096 ? rook_attacks[square][magic_index] : 0ULL;
 }
 
 U64 Board::get_magic_bishop_attacks(int square, U64 blockers) {
+    if (!is_valid_square(square)) {
+        return 0ULL;
+    }
+
     U64 mask = bishop_masks[square];
     U64 relevant_blockers = blockers & mask;
     int relevant_bits = count_bits(mask);
-    int magic_index = (int)((relevant_blockers * bishop_magic_numbers[square]) >> (64 - relevant_bits));
+    const int magic_index = static_cast<int>((relevant_blockers * bishop_magic_numbers[square]) >> (64 - relevant_bits));
     
-    return bishop_attacks[square][magic_index];
+    return magic_index >= 0 && magic_index < 512 ? bishop_attacks[square][magic_index] : 0ULL;
 }
 
 // 64 Magic Numbers for Rooks
 
 void Board::generate_moves(MoveList *move_list) {
+    if (move_list == nullptr) {
+        return;
+    }
+
     // Reset the move list count
     move_list->count = 0;
 
@@ -544,27 +580,6 @@ while (bitboard) {
                 add_move(move_list, move);
             }
         }
-        bitboard = bitboards[R];
-        while (bitboard) {
-            source_square = get_lsb_index(bitboard);
-            clear_bit(bitboard, source_square);
-            
-            // Magic Lookup! Pass ALL pieces on the board to stop the rays
-            attacks = get_magic_rook_attacks(source_square, occupancies[BOTH]);
-            
-            // Mask out friendly fire
-            attacks &= ~occupancies[WHITE]; 
-            
-            while (attacks) {
-                target_square = get_lsb_index(attacks);
-                clear_bit(attacks, target_square);
-                
-                int is_capture = get_bit(occupancies[BLACK], target_square) ? 1 : 0;
-                int move = encode_move(source_square, target_square, R, 0, is_capture, 0, 0, 0);
-                add_move(move_list, move);
-            }
-        }
-
         // ==========================================
         // BLACK ROOK MOVES
         // ==========================================
@@ -633,11 +648,9 @@ while (bitboard) {
 }
 
 void init_magic_tables() {
+    static std::once_flag tables_initialized;
+    std::call_once(tables_initialized, [] {
     for (int square = 0; square < 64; square++) {
-        for (int s = 0; s < 64; s++) {
-        for (int i = 0; i < 4096; i++) rook_attacks[s][i] = 0ULL;
-        for (int i = 0; i < 512; i++) bishop_attacks[s][i] = 0ULL;
-        }
         // 1. Save Masks
         rook_masks[square] = mask_rook_attacks(square);
         bishop_masks[square] = mask_bishop_attacks(square);
@@ -649,10 +662,9 @@ void init_magic_tables() {
             U64 blockers = set_occupancy(index, rook_bits, rook_masks[square]);
             U64 true_attacks = rook_attacks_on_the_fly(square, blockers);
             int magic_index = (int)((blockers * rook_magic_numbers[square]) >> (64 - rook_bits));
-            rook_attacks[square][magic_index] = true_attacks;
-            if (square == 27 && index == 0) {
-    std::cout << "WRITING TO TABLE: d4 index 0. Attack bitboard: " << true_attacks << std::endl;
-}
+            if (magic_index >= 0 && magic_index < 4096) {
+                rook_attacks[square][magic_index] = true_attacks;
+            }
         }
         
         // 3. Init Bishop Attacks
@@ -662,7 +674,10 @@ void init_magic_tables() {
             U64 blockers = set_occupancy(index, bishop_bits, bishop_masks[square]);
             U64 true_attacks = bishop_attacks_on_the_fly(square, blockers);
             int magic_index = (int)((blockers * bishop_magic_numbers[square]) >> (64 - bishop_bits));
-            bishop_attacks[square][magic_index] = true_attacks;
+            if (magic_index >= 0 && magic_index < 512) {
+                bishop_attacks[square][magic_index] = true_attacks;
+            }
         }
     }
+    });
 }

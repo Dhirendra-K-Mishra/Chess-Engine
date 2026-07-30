@@ -17,6 +17,10 @@ void print_bitboard(U64 bitboard) {
 }
 
 std::string square_to_algebraic(int square) {
+    if (!is_valid_square(square)) {
+        return "--";
+    }
+
     std::string files = "abcdefgh";
     std::string ranks = "12345678";
     

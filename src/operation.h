@@ -5,16 +5,24 @@
 
 typedef uint64_t U64;
 
+inline constexpr bool is_valid_square(int square) {
+    return square >= 0 && square < 64;
+}
+
 inline void set_bit(U64 &bitboard, int square) {
-    bitboard |= (1ULL << square);
+    if (is_valid_square(square)) {
+        bitboard |= (1ULL << square);
+    }
 }
 
 inline void clear_bit(U64 &bitboard, int square) {
-    bitboard &= ~(1ULL << square);
+    if (is_valid_square(square)) {
+        bitboard &= ~(1ULL << square);
+    }
 }
 
 inline bool get_bit(U64 bitboard, int square) {
-    return (bitboard & (1ULL << square)) != 0;
+    return is_valid_square(square) && (bitboard & (1ULL << square)) != 0;
 }
 
 
