@@ -37,17 +37,30 @@
       <section class="board-column">
         <div class="player-card black-player">
           <div class="avatar avatar-black">♛</div>
-          <div><strong>Midnight</strong><span>Black · <b id="black-clock">10:00</b></span></div>
+          <div><strong id="black-name" style="cursor: pointer;" title="Click to change name">Midnight</strong><span>Black · <b id="black-clock">10:00</b></span></div>
           <div class="captured" id="white-captured"></div>
         </div>
-        <div class="board-wrap">
-          <div class="rank-labels">8<br>7<br>6<br>5<br>4<br>3<br>2<br>1</div>
-          <div class="chessboard" id="board" aria-label="Chess board"></div>
-          <div class="file-labels"><span>a</span><span>b</span><span>c</span><span>d</span><span>e</span><span>f</span><span>g</span><span>h</span></div>
+        <div class="board-zone">
+          <div class="board-wrap">
+            <div class="rank-labels">8<br>7<br>6<br>5<br>4<br>3<br>2<br>1</div>
+            <div class="chessboard" id="board" aria-label="Chess board"></div>
+            <div class="file-labels"><span>a</span><span>b</span><span>c</span><span>d</span><span>e</span><span>f</span><span>g</span><span>h</span></div>
+          </div>
+          <aside class="evaluation-panel" aria-label="Position evaluation">
+            <div class="evaluation-header">
+              <strong>Position</strong>
+              <small id="eval-text">Equal position</small>
+            </div>
+            <div class="eval-track" aria-hidden="true">
+              <div class="eval-line"></div>
+              <div class="eval-bar" id="eval-bar"></div>
+            </div>
+            <div class="eval-scale"><span>Black</span><span>White</span></div>
+          </aside>
         </div>
         <div class="player-card white-player active-player">
           <div class="avatar avatar-white">♔</div>
-          <div><strong>Midday</strong><span>White · <b id="white-clock">10:00</b></span></div>
+          <div><strong id="white-name" style="cursor: pointer;" title="Click to change name">Midday</strong><span>White · <b id="white-clock">10:00</b></span></div>
           <div class="captured" id="black-captured"></div>
           <span class="turn-pill" id="turn-pill">YOUR TURN</span>
         </div>
@@ -56,7 +69,7 @@
       <aside class="right-panel panel">
         <div class="right-head"><div><div class="eyebrow">Live game</div><h2>Move history</h2></div><button class="icon-button" id="undo" aria-label="Undo move">↶</button></div>
         <div class="analysis-card" id="analysis-card" data-state="idle">
-          <span class="analysis-kicker">Stockfish feedback</span>
+          
           <strong id="analysis-label">Ready to analyze</strong>
           <small id="analysis-detail">Feedback appears after each move.</small>
         </div>

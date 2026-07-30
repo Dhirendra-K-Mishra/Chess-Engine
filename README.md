@@ -15,6 +15,8 @@ Open `index.html` in a modern browser. For the most reliable Stockfish worker lo
 
 The UI requires internet access only when the first move is analyzed. Google Fonts and the deferred Stockfish worker are external resources; core move play works offline.
 
+The player name fields in the browser UI are editable by clicking either name, and the entered names persist across page reloads.
+
 ### C++ diagnostic
 
 With a C++17 compiler available from the repository root:
@@ -80,6 +82,8 @@ https://cdn.jsdelivr.net/npm/stockfish@18.0.8/bin/stockfish-18-lite-single.js
 ```
 
 The code fetches that wrapper, replaces its relative WASM filename with the matching CDN URL, creates a Blob worker, then sends UCI commands. This avoids a cross-origin `Worker` construction problem and ensures the worker can find `stockfish-18-lite-single.wasm`.
+
+If the remote Stockfish worker cannot be loaded, the app now falls back to a local search-based evaluator so move feedback remains available.
 
 One `go depth 10` search runs at a time. For each move, the app analyzes both the pre-move and post-move FEN. UCI scores are normalized to the mover's perspective and converted to centipawn loss. `history` entries receive:
 

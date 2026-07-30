@@ -48,6 +48,11 @@ public:
     U64 get_magic_bishop_attacks(int square, U64 blockers);
 
     void generate_moves(MoveList *move_list);
+    bool make_move_inplace(int move);
+    bool in_check(int color) const;
+    bool square_attacked(int square, int attacker) const;
+    int get_piece_on_square(int square) const;
+    std::string to_fen() const;
 };
 
 #endif

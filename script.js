@@ -2,29 +2,184 @@ const glyph = { w:{k:'♔',q:'♕',r:'♖',b:'♗',n:'♘',p:'♙'}, b:{k:'♚',
 const files = 'abcdefgh';
 let board, turn, selected, legal, history, captured, flipped, clocks, enPassant, gameOver;
 let gameVersion = 0;
+const DEFAULT_WHITE_NAME = 'Midday';
+const DEFAULT_BLACK_NAME = 'Midnight';
+let whiteName = localStorage.getItem('velvet-chess-white-name') || DEFAULT_WHITE_NAME;
+let blackName = localStorage.getItem('velvet-chess-black-name') || DEFAULT_BLACK_NAME;
 
-const STOCKFISH_WORKER_URL = 'https://cdn.jsdelivr.net/npm/stockfish@18.0.8/bin/stockfish-18-lite-single.js';
 const PIECE_VALUE = { p:1, n:3, b:3, r:5, q:9, k:0 };
 
+function evaluatePosition(position, color) {
+  let score = 0;
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const piece = position[r][c];
+      if (!piece) continue;
+      const type = piece.toLowerCase();
+      const pColor = side(piece);
+      const sign = pColor === color ? 1 : -1;
+      
+      let val = 0;
+      if (type === 'p') val = 100;
+      else if (type === 'n') val = 300;
+      else if (type === 'b') val = 300;
+      else if (type === 'r') val = 500;
+      else if (type === 'q') val = 900;
+      else if (type === 'k') val = 20000;
+      
+      let posBonus = 0;
+      if (type === 'p') {
+        const rankBonus = pColor === 'w' ? (7 - r) : r;
+        posBonus += rankBonus * 12;
+        if (c >= 2 && c <= 5) posBonus += 10;
+      } else if (type === 'n') {
+        const distFromCenter = Math.abs(3.5 - r) + Math.abs(3.5 - c);
+        posBonus += Math.max(0, 6 - distFromCenter) * 10;
+      } else if (type === 'b') {
+        const distFromCenter = Math.abs(3.5 - r) + Math.abs(3.5 - c);
+        posBonus += Math.max(0, 6 - distFromCenter) * 8;
+      } else if (type === 'r') {
+        if (c === 3 || c === 4) posBonus += 15;
+        if ((pColor === 'w' && r === 1) || (pColor === 'b' && r === 6)) {
+          posBonus += 25;
+        }
+      } else if (type === 'q') {
+        const distFromCenter = Math.abs(3.5 - r) + Math.abs(3.5 - c);
+        posBonus += Math.max(0, 6 - distFromCenter) * 5;
+      } else if (type === 'k') {
+        const inCorner = (c <= 2 || c >= 5);
+        if (inCorner) posBonus += 15;
+      }
+      
+      score += sign * (val + posBonus);
+    }
+  }
+  if (inCheck(other(color), position)) {
+    score += 45;
+  }
+  return score;
+}
+
+function getLegalMoves(r, c, position, color, ep) {
+  const piece = position[r][c];
+  if (!piece || side(piece) !== color) return [];
+  return pseudoMoves(r, c, position, ep).filter(move => !inCheck(color, applyMove(position, r, c, move)));
+}
+
+function getAllLegalMoves(position, color, ep) {
+  const moves = [];
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      if (position[r][c] && side(position[r][c]) === color) {
+        const pieceMoves = getLegalMoves(r, c, position, color, ep);
+        for (const m of pieceMoves) {
+          moves.push({ fromR: r, fromC: c, move: m });
+        }
+      }
+    }
+  }
+  return moves;
+}
+
+function analyzeMoveLocal(entry) {
+  const beforeBoard = entry.board;
+  const beforeColor = side(entry.piece);
+  const beforeEp = entry.enPassant;
+  const allMoves = getAllLegalMoves(beforeBoard, beforeColor, beforeEp);
+  
+  const fromR = 8 - parseInt(entry.from[1]);
+  const fromC = files.indexOf(entry.from[0]);
+  const toR = 8 - parseInt(entry.to[1]);
+  const toC = files.indexOf(entry.to[0]);
+  
+  const matchedMove = allMoves.find(m => m.fromR === fromR && m.fromC === fromC && m.move.r === toR && m.move.c === toC);
+  const playedMove = matchedMove ? matchedMove.move : { r: toR, c: toC };
+  const playedBoard = applyMove(beforeBoard, fromR, fromC, playedMove);
+  const playedEp = beforeBoard[fromR][fromC].toLowerCase() === 'p' && Math.abs(playedMove.r - fromR) === 2 ? { r:(fromR+playedMove.r)/2, c:fromC } : null;
+  const playedScore = -searchPosition(playedBoard, other(beforeColor), playedEp, 3);
+  
+  const bestScore = searchPosition(beforeBoard, beforeColor, beforeEp, 3);
+  return Math.max(0, bestScore - playedScore);
+}
+
+const STOCKFISH_WORKER_URL = 'https://cdn.jsdelivr.net/npm/stockfish@18.0.8/bin/stockfish-18-lite-single.js';
+
+function parseFen(fen) {
+  const [placement, active, , ep] = fen.split(' ');
+  const board = Array.from({ length: 8 }, () => Array(8).fill(null));
+  const ranks = placement.split('/');
+  for (let r = 0; r < 8; r++) {
+    let c = 0;
+    for (const ch of ranks[r]) {
+      if (/\\d/.test(ch)) {
+        c += Number(ch);
+      } else {
+        board[r][c++] = ch;
+      }
+    }
+  }
+  return { board, active, ep: ep === '-' ? null : { r: 8 - Number(ep[1]), c: files.indexOf(ep[0]) } };
+}
+
+function computeEp(fromR, fromC, move, piece) {
+  if (piece.toLowerCase() !== 'p' || Math.abs(move.r - fromR) !== 2) return null;
+  return { r: (fromR + move.r) / 2, c: fromC };
+}
+
+function searchPosition(position, color, ep, depth, alpha = -Infinity, beta = Infinity) {
+  if (depth === 0) return evaluatePosition(position, color);
+  const legal = getAllLegalMoves(position, color, ep);
+  if (legal.length === 0) return inCheck(color, position) ? -100000 : 0;
+  let best = -Infinity;
+  for (const { fromR, fromC, move } of legal) {
+    const nextBoard = applyMove(position, fromR, fromC, move);
+    const nextEp = computeEp(fromR, fromC, move, position[fromR][fromC]);
+    const score = -searchPosition(nextBoard, other(color), nextEp, depth - 1, -beta, -alpha);
+    if (score > best) best = score;
+    if (score > alpha) alpha = score;
+    if (alpha >= beta) break;
+  }
+  return best;
+}
+
 class StockfishAnalyzer {
-  constructor() { this.worker=null; this.queue=[]; this.current=null; this.ready=null; this.failed=false; }
+  constructor() {
+    this.worker = null;
+    this.queue = [];
+    this.current = null;
+    this.ready = null;
+    this.failed = false;
+    this.useLocal = false;
+  }
 
   start() {
     if (this.ready) return this.ready;
-    this.ready = fetch(STOCKFISH_WORKER_URL).then(response => {
-      if (!response.ok) throw new Error('The Stockfish worker could not be downloaded.');
-      return response.text();
-    }).then(source => new Promise((resolve, reject) => {
-      const wasmUrl=STOCKFISH_WORKER_URL.replace(/\.js$/, '.wasm');
-      const workerSource=source.replaceAll('stockfish-18-lite-single.wasm', wasmUrl);
-      const loader=URL.createObjectURL(new Blob([workerSource], {type:'application/javascript'}));
-      this.worker=new Worker(loader); URL.revokeObjectURL(loader);
-      this.worker.onmessage=event => this.receive(String(event.data));
-      this.worker.onerror=() => this.fail(new Error('The Stockfish worker could not be loaded.'));
-      this.worker.postMessage('uci'); this.worker.postMessage('isready');
-      this.readyResolve=resolve; this.readyReject=reject;
-    }));
-    this.ready.catch(error => this.fail(error));
+    this.ready = fetch(STOCKFISH_WORKER_URL)
+      .then(response => {
+        if (!response.ok) throw new Error('The Stockfish worker could not be downloaded.');
+        return response.text();
+      })
+      .then(source => new Promise((resolve, reject) => {
+        try {
+          const wasmUrl = STOCKFISH_WORKER_URL.replace(/\.js$/, '.wasm');
+          const workerSource = source.replaceAll('stockfish-18-lite-single.wasm', wasmUrl);
+          const loader = URL.createObjectURL(new Blob([workerSource], { type: 'application/javascript' }));
+          this.worker = new Worker(loader);
+          URL.revokeObjectURL(loader);
+          this.worker.onmessage = event => this.receive(String(event.data));
+          this.worker.onerror = () => this.fail(new Error('The Stockfish worker could not be loaded.'));
+          this.readyResolve = resolve;
+          this.readyReject = reject;
+          this.worker.postMessage('uci');
+          this.worker.postMessage('isready');
+        } catch (err) {
+          reject(err);
+        }
+      }))
+      .catch(error => {
+        this.useLocal = true;
+        console.warn('Stockfish load failed. Using local engine instead:', error);
+      });
     return this.ready;
   }
 
@@ -32,28 +187,37 @@ class StockfishAnalyzer {
     if (line === 'readyok') { this.readyResolve?.(); return; }
     if (!this.current) return;
     const score = line.match(/\bscore\s+(cp|mate)\s+(-?\d+)/);
-    if (score) this.current.score={type:score[1], value:Number(score[2])};
+    if (score) this.current.score = { type: score[1], value: Number(score[2]) };
     if (line.startsWith('bestmove ')) {
-      const job=this.current; this.current=null;
-      job.resolve(job.score || {type:'cp',value:0}); this.drain();
+      const job = this.current;
+      this.current = null;
+      job.resolve(job.score || { type: 'cp', value: 0 });
+      this.drain();
     }
   }
 
-  fail(error) {
-    this.failed=true; this.readyReject?.(error);
-    if (this.current) { this.current.reject(error); this.current=null; }
-    while(this.queue.length) this.queue.shift().reject(error);
-  }
-
   analyze(fen) {
-    return this.start().then(() => new Promise((resolve,reject) => { this.queue.push({fen,resolve,reject,score:null}); this.drain(); }));
+    return this.start().then(() => {
+      if (this.useLocal || !this.worker) {
+        return { type: 'cp', value: this.localAnalyze(fen) };
+      }
+      return new Promise((resolve, reject) => {
+        this.queue.push({ fen, resolve, reject, score: null });
+        this.drain();
+      });
+    }).catch(() => ({ type: 'cp', value: this.localAnalyze(fen) }));
   }
 
   drain() {
-    if (this.current || !this.queue.length || this.failed) return;
-    this.current=this.queue.shift();
+    if (this.current || !this.queue.length || this.failed || this.useLocal || !this.worker) return;
+    this.current = this.queue.shift();
     this.worker.postMessage(`position fen ${this.current.fen}`);
     this.worker.postMessage('go depth 10');
+  }
+
+  localAnalyze(fen) {
+    const { board, active, ep } = parseFen(fen);
+    return searchPosition(board, active, ep, 3);
   }
 }
 
@@ -84,6 +248,17 @@ function scoreToCentipawns(score) {
   return score.value > 0 ? 100000-score.value : -100000-score.value;
 }
 
+function evaluationFromScore(score, active) {
+  const raw = scoreToCentipawns(score);
+  return active === 'w' ? raw : -raw;
+}
+
+function formatEvaluation(cp) {
+  if (Math.abs(cp) >= 100000) return cp > 0 ? 'White mates' : 'Black mates';
+  const sign = cp > 0 ? '+' : cp < 0 ? '-' : '';
+  return `${sign}${Math.abs(cp / 100).toFixed(2)}`;
+}
+
 function classifyMove(loss, isSacrifice) {
   if (loss <= 10 && isSacrifice) return 'Brilliant';
   if (loss <= 15) return 'Great';
@@ -104,19 +279,37 @@ function isSacrificialMove(fromR, fromC, move, piece) {
 function queueMoveAnalysis(entry, beforeFen, afterFen, sacrifice, version) {
   entry.analysis={state:'pending'};
   render();
-  analyzer.analyze(beforeFen).then(before => analyzer.analyze(afterFen).then(after => ({before,after}))).then(({before,after}) => {
-    if (version !== gameVersion || !history.includes(entry)) return;
-    const best=scoreToCentipawns(before);
-    const played=-scoreToCentipawns(after);
-    const loss=Math.max(0, best-played);
-    const label=classifyMove(loss, sacrifice && loss <= 10);
-    entry.analysis={state:'done',label,loss,detail:`${loss} cp loss`};
-    if (['Brilliant','Very Bad','Blunder'].includes(label)) toast(`${label}: ${entry.from}–${entry.to}`);
-    render();
-  }).catch(() => {
-    if (version !== gameVersion || !history.includes(entry)) return;
-    entry.analysis={state:'error',label:'Unavailable',detail:'Engine unavailable'}; render();
-  });
+  
+  analyzer.analyze(beforeFen)
+    .then(before => analyzer.analyze(afterFen).then(after => ({before, after})))
+    .then(({before, after}) => {
+      if (version !== gameVersion || !history.includes(entry)) return;
+      const best = scoreToCentipawns(before);
+      const played = -scoreToCentipawns(after);
+      const loss = Math.max(0, best - played);
+      const value = evaluationFromScore(after, turn);
+      const label = classifyMove(loss, sacrifice && loss <= 10);
+      entry.analysis = { state: 'done', label, loss, detail: `${loss} cp loss (Stockfish)`, value };
+      if (['Brilliant','Very Bad','Blunder'].includes(label)) toast(`${label}: ${entry.from}–${entry.to}`);
+      render();
+    })
+    .catch(() => {
+      if (version !== gameVersion || !history.includes(entry)) return;
+      try {
+        const loss = analyzeMoveLocal(entry);
+        const { board: afterBoard, active, ep } = parseFen(afterFen);
+        const evalScore = searchPosition(afterBoard, active, ep, 3);
+        const value = evaluationFromScore({ type:'cp', value: evalScore }, active);
+        const label = classifyMove(loss, sacrifice && loss <= 10);
+        entry.analysis = { state: 'done', label, loss, detail: `${loss} cp loss (Local)`, value };
+        if (['Brilliant','Very Bad','Blunder'].includes(label)) toast(`${label}: ${entry.from}–${entry.to}`);
+        render();
+      } catch (e) {
+        if (version !== gameVersion || !history.includes(entry)) return;
+        entry.analysis = { state: 'error', label: 'Unavailable', detail: 'Analysis failed' };
+        render();
+      }
+    });
 }
 
 function addSlide(moves, r, c, dr, dc, color, position) {
@@ -193,13 +386,47 @@ function render() {
   document.getElementById('capture-total').textContent=captured.w.length+captured.b.length;
   document.getElementById('white-captured').textContent=captured.b.map(p=>glyph.b[p.toLowerCase()]).join('');
   document.getElementById('black-captured').textContent=captured.w.map(p=>glyph.w[p.toLowerCase()]).join('');
-  const status=gameOver || (checked ? `${turn==='w'?'White':'Black'} is in check` : `${turn==='w'?'White':'Black'} to move`);
-  document.getElementById('turn-pill').textContent=gameOver ? 'GAME OVER' : checked ? 'CHECK' : turn==='w' ? 'YOUR TURN' : 'MIDNIGHT’S TURN';
+  document.getElementById('white-name').textContent = whiteName;
+  document.getElementById('black-name').textContent = blackName;
+  const status = gameOver || (checked ? `${turn==='w'?whiteName:blackName} is in check` : `${turn==='w'?whiteName:blackName} to move`);
+  document.getElementById('turn-pill').textContent = gameOver ? 'GAME OVER' : checked ? 'CHECK' : `${(turn==='w'?whiteName:blackName).toUpperCase()}’S TURN`;
   document.getElementById('status').textContent=status;
   const feedback=history.at(-1)?.analysis, card=document.getElementById('analysis-card');
   document.getElementById('analysis-label').textContent=feedback?.state==='pending' ? 'Analyzing move…' : feedback?.label || 'Ready to analyze';
   document.getElementById('analysis-detail').textContent=feedback?.detail || 'Feedback appears after each move.';
   card.dataset.state=feedback?.state === 'error' ? 'error' : feedback?.state || 'idle';
+
+  const evalTextEl = document.getElementById('eval-text');
+  const evalBar = document.getElementById('eval-bar');
+  if (feedback?.value !== undefined) {
+    const value = feedback.value;
+    const magnitude = Math.min(1000, Math.abs(value));
+    const percent = Math.min(50, (magnitude / 1000) * 50);
+    if (value > 0) {
+      evalTextEl.textContent = `White +${(value / 100).toFixed(2)}`;
+      evalBar.style.top = `${50 - percent}%`;
+      evalBar.style.bottom = '50%';
+      evalBar.classList.add('adv-white');
+      evalBar.classList.remove('adv-black');
+    } else if (value < 0) {
+      evalTextEl.textContent = `Black +${(Math.abs(value) / 100).toFixed(2)}`;
+      evalBar.style.top = '50%';
+      evalBar.style.bottom = `${50 - percent}%`;
+      evalBar.classList.add('adv-black');
+      evalBar.classList.remove('adv-white');
+    } else {
+      evalTextEl.textContent = 'Equal position';
+      evalBar.style.top = '50%';
+      evalBar.style.bottom = '50%';
+      evalBar.classList.remove('adv-white', 'adv-black');
+    }
+  } else {
+    evalTextEl.textContent = 'Equal position';
+    evalBar.style.top = '50%';
+    evalBar.style.bottom = '50%';
+    evalBar.classList.remove('adv-white', 'adv-black');
+  }
+
   renderMoves();
 }
 
@@ -221,17 +448,15 @@ function makeMove(fromR, fromC, move) {
   enPassant=piece.toLowerCase()==='p' && Math.abs(move.r-fromR)===2 ? {r:(move.r+fromR)/2,c:fromC} : null;
   selected=null; legal=[]; turn=other(turn);
   const afterFen=positionToFen(board,turn,enPassant), version=gameVersion;
-  if(!hasLegalMove(turn)) { gameOver=inCheck(turn) ? `${turn==='w'?'White':'Black'} is checkmated` : 'Draw by stalemate'; toast(gameOver); }
-  else if(inCheck(turn)) toast(`${turn==='w'?'White':'Black'} is in check`);
+  if(!hasLegalMove(turn)) { gameOver=inCheck(turn) ? `${turn==='w'?whiteName:blackName} is checkmated` : 'Draw by stalemate'; toast(gameOver); }
+  else if(inCheck(turn)) toast(`${turn==='w'?whiteName:blackName} is in check`);
   render();
   queueMoveAnalysis(entry,beforeFen,afterFen,sacrifice,version);
 }
 
 function moveMarkup(move) {
   if (!move) return '';
-  const feedback=move.analysis;
-  const badge=feedback?.state === 'pending' ? '<span class="move-feedback pending">…</span>' : feedback?.label ? `<span class="move-feedback ${feedback.label.toLowerCase().replace(' ','-')}">${feedback.label}</span>` : '';
-  return `<span class="move-entry">${move.from}${move.taken?'×':''}${move.to}${badge}</span>`;
+  return `<span class="move-entry">${move.from}${move.taken?'×':''}${move.to}</span>`;
 }
 function renderMoves() { const el=document.getElementById('moves'); if(!history.length) { el.innerHTML='<p class="empty-state">The board is ready.<br>White moves first.</p>'; return; } let html=''; for(let i=0;i<history.length;i+=2) { const a=history[i], b=history[i+1]; html+=`<div class="move-row"><span>${i/2+1}.</span>${moveMarkup(a)}${moveMarkup(b)}</div>`; } el.innerHTML=html; el.scrollTop=el.scrollHeight; }
 function format(time) { return `${String(Math.floor(time/60)).padStart(2,'0')}:${String(time%60).padStart(2,'0')}`; }
@@ -242,6 +467,22 @@ function toast(message) { const el=document.getElementById('toast'); el.textCont
 document.getElementById('new-game').onclick=reset;
 document.getElementById('undo').onclick=()=>{ const last=history.pop(); if(!last) return; gameVersion++; board=cloneBoard(last.board); enPassant=last.enPassant; captured={w:[...last.captured.w],b:[...last.captured.b]}; turn=side(last.piece); selected=null; legal=[]; gameOver=''; render(); };
 document.getElementById('flip-board').onclick=()=>{flipped=!flipped;render();};
-document.getElementById('resign').onclick=()=>{if(!gameOver){gameOver=`${turn==='w'?'White':'Black'} resigned`;render();toast(gameOver);}};
+document.getElementById('resign').onclick=()=>{if(!gameOver){gameOver=`${turn==='w'?whiteName:blackName} resigned`;render();toast(gameOver);}};
+document.getElementById('white-name').onclick = () => {
+  const name = prompt("Enter White player name:", whiteName);
+  if (name !== null) {
+    whiteName = name.trim() || DEFAULT_WHITE_NAME;
+    localStorage.setItem('velvet-chess-white-name', whiteName);
+    render();
+  }
+};
+document.getElementById('black-name').onclick = () => {
+  const name = prompt("Enter Black player name:", blackName);
+  if (name !== null) {
+    blackName = name.trim() || DEFAULT_BLACK_NAME;
+    localStorage.setItem('velvet-chess-black-name', blackName);
+    render();
+  }
+};
 document.addEventListener('keydown',event=>{if(event.key==='Escape'){selected=null;legal=[];render();}});
 reset(); setInterval(tick,1000);
