@@ -1,6 +1,8 @@
 #include "board.h"
 
 #include <mutex>
+#include <string>
+#include <sstream>
 
 const U64 rook_magic_numbers[64] = {
     0x8a80104000800020ULL, 0x140002000100040ULL, 0x2801880a0017001ULL, 0x100081001000420ULL,
@@ -388,263 +390,432 @@ U64 Board::get_magic_bishop_attacks(int square, U64 blockers) {
 // 64 Magic Numbers for Rooks
 
 void Board::generate_moves(MoveList *move_list) {
-    if (move_list == nullptr) {
-        return;
-    }
-
-    // Reset the move list count
+    if (move_list == nullptr) return;
     move_list->count = 0;
 
     int source_square, target_square;
     U64 bitboard, attacks;
 
-    // ==========================================
-    // WHITE KNIGHT MOVES
-    // ==========================================
-    if (side_to_move == WHITE) {
-        // 1. Get the bitboard of all White Knights
-        bitboard = bitboards[N];
+    const int side = side_to_move;
 
-        // 2. Loop as long as there is at least one Knight left on the bitboard
+    // Helper lambda to test move legality by simulating on a copy
+    auto is_legal = [&](int move) {
+        Board tmp = *this;
+        tmp.make_move_inplace(move);
+        return !tmp.in_check(side);
+    };
+
+    // ------ PAWN MOVES ------
+    if (side == WHITE) {
+        bitboard = bitboards[P];
         while (bitboard) {
-            // Find the index of the first Knight (LSB)
             source_square = get_lsb_index(bitboard);
-
-            // Pop (erase) this Knight from our temporary bitboard so we don't process it twice
             clear_bit(bitboard, source_square);
 
-            // 3. Get all attacks for a Knight on this square
-            // We pass in a bitboard with ONLY this specific Knight on it
-            attacks = get_knight_attacks(1ULL << source_square);
-
-            // 4. A Knight cannot capture its own pieces.
-            // ~occupancies[WHITE] gives us a mask of squares that DO NOT have white pieces.
-            attacks &= ~occupancies[WHITE];
-
-            // 5. Loop through all valid target squares for this specific Knight
-            while (attacks) {
-                // Find the index of the attack square
-                target_square = get_lsb_index(attacks);
-                
-                // Pop the attack square
-                clear_bit(attacks, target_square);
-
-                // 6. Check if this move is a capture
-                // If there is a black piece on the target square, it's a capture
-                int is_capture = get_bit(occupancies[BLACK], target_square) ? 1 : 0;
-
-                // 7. Encode the move and add it to the list
-                // encode_move(source, target, piece, promoted, capture, double_push, enpassant, castling)
-                int move = encode_move(source_square, target_square, N, 0, is_capture, 0, 0, 0);
-                add_move(move_list, move);
+            int srcRank = source_square / 8;
+            int oneStep = source_square + 8;
+            if (oneStep < 64 && !get_bit(occupancies[BOTH], oneStep)) {
+                // Promotion if reaching rank 8
+                if (oneStep >= 56) {
+                    int move = encode_move(source_square, oneStep, P, Q, 0, 0, 0, 0);
+                    if (is_legal(move)) add_move(move_list, move);
+                } else {
+                    int move = encode_move(source_square, oneStep, P, 0, 0, 0, 0, 0);
+                    if (is_legal(move)) add_move(move_list, move);
+                    // double push
+                    if (srcRank == 1) {
+                        int twoStep = source_square + 16;
+                        if (!get_bit(occupancies[BOTH], twoStep)) {
+                            int mv = encode_move(source_square, twoStep, P, 0, 0, 1, 0, 0);
+                            if (is_legal(mv)) add_move(move_list, mv);
+                        }
+                    }
+                }
+            }
+            // Captures
+            for (int d : {7,9}) {
+                int tgt = source_square + d;
+                if (tgt >=0 && tgt < 64) {
+                    // exclude wrap-around files
+                    int sf = source_square % 8, tf = tgt % 8;
+                    if (abs(sf - tf) == 1) {
+                        if (get_bit(occupancies[BLACK], tgt)) {
+                            if (tgt >= 56) {
+                                int move = encode_move(source_square, tgt, P, Q, 1, 0, 0, 0);
+                                if (is_legal(move)) add_move(move_list, move);
+                            } else {
+                                int move = encode_move(source_square, tgt, P, 0, 1, 0, 0, 0);
+                                if (is_legal(move)) add_move(move_list, move);
+                            }
+                        }
+                        // en-passant
+                        if (en_passant_square == tgt) {
+                            int mv = encode_move(source_square, tgt, P, 0, 1, 0, 1, 0);
+                            if (is_legal(mv)) add_move(move_list, mv);
+                        }
+                    }
+                }
             }
         }
-        
-        // ==========================================
-        // WHITE KING MOVES (Exact same pattern)
-        // ==========================================
+    } else {
+        // Black pawns
+        bitboard = bitboards[p];
+        while (bitboard) {
+            source_square = get_lsb_index(bitboard);
+            clear_bit(bitboard, source_square);
+
+            int srcRank = source_square / 8;
+            int oneStep = source_square - 8;
+            if (oneStep >= 0 && !get_bit(occupancies[BOTH], oneStep)) {
+                if (oneStep < 8) {
+                    int move = encode_move(source_square, oneStep, p, q, 0, 0, 0, 0);
+                    if (is_legal(move)) add_move(move_list, move);
+                } else {
+                    int move = encode_move(source_square, oneStep, p, 0, 0, 0, 0, 0);
+                    if (is_legal(move)) add_move(move_list, move);
+                    if (srcRank == 6) {
+                        int twoStep = source_square - 16;
+                        if (!get_bit(occupancies[BOTH], twoStep)) {
+                            int mv = encode_move(source_square, twoStep, p, 0, 0, 1, 0, 0);
+                            if (is_legal(mv)) add_move(move_list, mv);
+                        }
+                    }
+                }
+            }
+            for (int d : {-7,-9}) {
+                int tgt = source_square + d;
+                if (tgt >=0 && tgt < 64) {
+                    int sf = source_square % 8, tf = tgt % 8;
+                    if (abs(sf - tf) == 1) {
+                        if (get_bit(occupancies[WHITE], tgt)) {
+                            if (tgt < 8) {
+                                int move = encode_move(source_square, tgt, p, q, 1, 0, 0, 0);
+                                if (is_legal(move)) add_move(move_list, move);
+                            } else {
+                                int move = encode_move(source_square, tgt, p, 0, 1, 0, 0, 0);
+                                if (is_legal(move)) add_move(move_list, move);
+                            }
+                        }
+                        if (en_passant_square == tgt) {
+                            int mv = encode_move(source_square, tgt, p, 0, 1, 0, 1, 0);
+                            if (is_legal(mv)) add_move(move_list, mv);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ------ OTHER PIECES (reuse previous code pattern, but filter by legality) ------
+    // Knights
+    if (side == WHITE) {
+        bitboard = bitboards[N];
+        while (bitboard) {
+            source_square = get_lsb_index(bitboard);
+            clear_bit(bitboard, source_square);
+            attacks = get_knight_attacks(1ULL << source_square) & ~occupancies[WHITE];
+            while (attacks) {
+                target_square = get_lsb_index(attacks); clear_bit(attacks, target_square);
+                int is_capture = get_bit(occupancies[BLACK], target_square) ? 1 : 0;
+                int move = encode_move(source_square, target_square, N, 0, is_capture, 0, 0, 0);
+                if (is_legal(move)) add_move(move_list, move);
+            }
+        }
+        // King
         bitboard = bitboards[K];
         while (bitboard) {
-            source_square = get_lsb_index(bitboard);
-            clear_bit(bitboard, source_square);
-            
-            attacks = get_king_attacks(1ULL << source_square);
-            attacks &= ~occupancies[WHITE]; // Can't capture own pieces
-            
-            while (attacks) {
-                target_square = get_lsb_index(attacks);
-                clear_bit(attacks, target_square);
-                
+            source_square = get_lsb_index(bitboard); clear_bit(bitboard, source_square);
+            attacks = get_king_attacks(1ULL << source_square) & ~occupancies[WHITE];
+            while (attacks) { target_square = get_lsb_index(attacks); clear_bit(attacks, target_square);
                 int is_capture = get_bit(occupancies[BLACK], target_square) ? 1 : 0;
                 int move = encode_move(source_square, target_square, K, 0, is_capture, 0, 0, 0);
-                add_move(move_list, move);
+                if (is_legal(move)) add_move(move_list, move);
             }
         }
-        // ==========================================
-        // WHITE ROOK MOVES
-        // ==========================================
+        // Rooks
         bitboard = bitboards[R];
-        while (bitboard) {
-            source_square = get_lsb_index(bitboard);
-            clear_bit(bitboard, source_square);
-            
-            // Magic Lookup! Pass ALL pieces on the board to stop the rays
-            attacks = get_magic_rook_attacks(source_square, occupancies[BOTH]);
-            
-            // Mask out friendly fire
-            attacks &= ~occupancies[WHITE]; 
-            
-            while (attacks) {
-                target_square = get_lsb_index(attacks);
-                clear_bit(attacks, target_square);
-                
+        while (bitboard) { source_square = get_lsb_index(bitboard); clear_bit(bitboard, source_square);
+            attacks = get_magic_rook_attacks(source_square, occupancies[BOTH]) & ~occupancies[WHITE];
+            while (attacks) { target_square = get_lsb_index(attacks); clear_bit(attacks, target_square);
                 int is_capture = get_bit(occupancies[BLACK], target_square) ? 1 : 0;
                 int move = encode_move(source_square, target_square, R, 0, is_capture, 0, 0, 0);
-                add_move(move_list, move);
+                if (is_legal(move)) add_move(move_list, move);
             }
         }
-        // ==========================================
-        // WHITE BISHOP MOVES
-        // ==========================================
+        // Bishops
         bitboard = bitboards[B];
-        while (bitboard) {
-            source_square = get_lsb_index(bitboard);
-            clear_bit(bitboard, source_square);
-            
-            attacks = get_magic_bishop_attacks(source_square, occupancies[BOTH]);
-            attacks &= ~occupancies[WHITE]; 
-            
-            while (attacks) {
-                target_square = get_lsb_index(attacks);
-                clear_bit(attacks, target_square);
-                
+        while (bitboard) { source_square = get_lsb_index(bitboard); clear_bit(bitboard, source_square);
+            attacks = get_magic_bishop_attacks(source_square, occupancies[BOTH]) & ~occupancies[WHITE];
+            while (attacks) { target_square = get_lsb_index(attacks); clear_bit(attacks, target_square);
                 int is_capture = get_bit(occupancies[BLACK], target_square) ? 1 : 0;
                 int move = encode_move(source_square, target_square, B, 0, is_capture, 0, 0, 0);
-                add_move(move_list, move);
+                if (is_legal(move)) add_move(move_list, move);
             }
         }
-
-        // ==========================================
-        // WHITE QUEEN MOVES
-        // ==========================================
-        // A Queen is literally just a Rook and a Bishop combined!
-        // Correct Queen loop structure
-bitboard = bitboards[Q]; 
-while (bitboard) {
-    source_square = get_lsb_index(bitboard);
-    clear_bit(bitboard, source_square); // Erase the queen from the temp board
-
-    attacks = get_magic_rook_attacks(source_square, occupancies[BOTH]) | 
-              get_magic_bishop_attacks(source_square, occupancies[BOTH]);
-              
-    attacks &= ~occupancies[WHITE]; 
-
-    // This inner loop must use the 'attacks' variable!
-    while (attacks) {
-        target_square = get_lsb_index(attacks);
-        clear_bit(attacks, target_square); // Erase the target square bit
-        
-        int is_capture = get_bit(occupancies[BLACK], target_square) ? 1 : 0;
-        int move = encode_move(source_square, target_square, Q, 0, is_capture, 0, 0, 0);
-        add_move(move_list, move);
-    }
-}
+        // Queen
+        bitboard = bitboards[Q];
+        while (bitboard) { source_square = get_lsb_index(bitboard); clear_bit(bitboard, source_square);
+            attacks = (get_magic_rook_attacks(source_square, occupancies[BOTH]) | get_magic_bishop_attacks(source_square, occupancies[BOTH])) & ~occupancies[WHITE];
+            while (attacks) { target_square = get_lsb_index(attacks); clear_bit(attacks, target_square);
+                int is_capture = get_bit(occupancies[BLACK], target_square) ? 1 : 0;
+                int move = encode_move(source_square, target_square, Q, 0, is_capture, 0, 0, 0);
+                if (is_legal(move)) add_move(move_list, move);
+            }
+        }
     } else {
-        bitboard = bitboards[n]; // Lowercase 'n' for Black Knight
-
-        while (bitboard) {
-            source_square = get_lsb_index(bitboard);
-            clear_bit(bitboard, source_square);
-
-            attacks = get_knight_attacks(1ULL << source_square);
-            
-            // A Black Knight cannot capture Black pieces
-            attacks &= ~occupancies[BLACK];
-
-            while (attacks) {
-                target_square = get_lsb_index(attacks);
-                clear_bit(attacks, target_square);
-
-                // If there is a White piece on the target square, it's a capture
+        // Black other pieces
+        bitboard = bitboards[n];
+        while (bitboard) { source_square = get_lsb_index(bitboard); clear_bit(bitboard, source_square);
+            attacks = get_knight_attacks(1ULL << source_square) & ~occupancies[BLACK];
+            while (attacks) { target_square = get_lsb_index(attacks); clear_bit(attacks, target_square);
                 int is_capture = get_bit(occupancies[WHITE], target_square) ? 1 : 0;
-
-                // Pass 'n' as the piece moved
                 int move = encode_move(source_square, target_square, n, 0, is_capture, 0, 0, 0);
-                add_move(move_list, move);
+                if (is_legal(move)) add_move(move_list, move);
             }
         }
-        
-        // ==========================================
-        // BLACK KING MOVES
-        // ==========================================
-        bitboard = bitboards[k]; // Lowercase 'k' for Black King
-        
-        while (bitboard) {
-            source_square = get_lsb_index(bitboard);
-            clear_bit(bitboard, source_square);
-            
-            attacks = get_king_attacks(1ULL << source_square);
-            
-            // A Black King cannot capture Black pieces
-            attacks &= ~occupancies[BLACK];
-            
-            while (attacks) {
-                target_square = get_lsb_index(attacks);
-                clear_bit(attacks, target_square);
-                
-                // If there is a White piece on the target square, it's a capture
+        bitboard = bitboards[k];
+        while (bitboard) { source_square = get_lsb_index(bitboard); clear_bit(bitboard, source_square);
+            attacks = get_king_attacks(1ULL << source_square) & ~occupancies[BLACK];
+            while (attacks) { target_square = get_lsb_index(attacks); clear_bit(attacks, target_square);
                 int is_capture = get_bit(occupancies[WHITE], target_square) ? 1 : 0;
-                
-                // Pass 'k' as the piece moved
                 int move = encode_move(source_square, target_square, k, 0, is_capture, 0, 0, 0);
-                add_move(move_list, move);
+                if (is_legal(move)) add_move(move_list, move);
             }
         }
-        // ==========================================
-        // BLACK ROOK MOVES
-        // ==========================================
         bitboard = bitboards[r];
-        while (bitboard) {
-            source_square = get_lsb_index(bitboard);
-            clear_bit(bitboard, source_square);
-            
-            attacks = get_magic_rook_attacks(source_square, occupancies[BOTH]);
-            attacks &= ~occupancies[BLACK]; 
-            
-            while (attacks) {
-                target_square = get_lsb_index(attacks);
-                clear_bit(attacks, target_square);
-                
+        while (bitboard) { source_square = get_lsb_index(bitboard); clear_bit(bitboard, source_square);
+            attacks = get_magic_rook_attacks(source_square, occupancies[BOTH]) & ~occupancies[BLACK];
+            while (attacks) { target_square = get_lsb_index(attacks); clear_bit(attacks, target_square);
                 int is_capture = get_bit(occupancies[WHITE], target_square) ? 1 : 0;
                 int move = encode_move(source_square, target_square, r, 0, is_capture, 0, 0, 0);
-                add_move(move_list, move);
+                if (is_legal(move)) add_move(move_list, move);
             }
         }
-
-        // ==========================================
-        // BLACK BISHOP MOVES
-        // ==========================================
         bitboard = bitboards[b];
-        while (bitboard) {
-            source_square = get_lsb_index(bitboard);
-            clear_bit(bitboard, source_square);
-            
-            attacks = get_magic_bishop_attacks(source_square, occupancies[BOTH]);
-            attacks &= ~occupancies[BLACK]; 
-            
-            while (attacks) {
-                target_square = get_lsb_index(attacks);
-                clear_bit(attacks, target_square);
-                
+        while (bitboard) { source_square = get_lsb_index(bitboard); clear_bit(bitboard, source_square);
+            attacks = get_magic_bishop_attacks(source_square, occupancies[BOTH]) & ~occupancies[BLACK];
+            while (attacks) { target_square = get_lsb_index(attacks); clear_bit(attacks, target_square);
                 int is_capture = get_bit(occupancies[WHITE], target_square) ? 1 : 0;
                 int move = encode_move(source_square, target_square, b, 0, is_capture, 0, 0, 0);
-                add_move(move_list, move);
+                if (is_legal(move)) add_move(move_list, move);
             }
         }
-
-        // ==========================================
-        // BLACK QUEEN MOVES
-        // ==========================================
         bitboard = bitboards[q];
-        while (bitboard) {
-            source_square = get_lsb_index(bitboard);
-            clear_bit(bitboard, source_square);
-            
-            attacks = get_magic_rook_attacks(source_square, occupancies[BOTH]) | 
-                      get_magic_bishop_attacks(source_square, occupancies[BOTH]);
-                      
-            attacks &= ~occupancies[BLACK]; 
-            
-            while (attacks) {
-                target_square = get_lsb_index(attacks);
-                clear_bit(attacks, target_square);
-                
+        while (bitboard) { source_square = get_lsb_index(bitboard); clear_bit(bitboard, source_square);
+            attacks = (get_magic_rook_attacks(source_square, occupancies[BOTH]) | get_magic_bishop_attacks(source_square, occupancies[BOTH])) & ~occupancies[BLACK];
+            while (attacks) { target_square = get_lsb_index(attacks); clear_bit(attacks, target_square);
                 int is_capture = get_bit(occupancies[WHITE], target_square) ? 1 : 0;
                 int move = encode_move(source_square, target_square, q, 0, is_capture, 0, 0, 0);
-                add_move(move_list, move);
+                if (is_legal(move)) add_move(move_list, move);
             }
         }
     }
+
+    // Castling (basic): check castling rights and empty squares and that king doesn't pass through check
+    if (side == WHITE) {
+        int king_sq = get_lsb_index(bitboards[K]);
+        if ((castling_rights & 1) && king_sq == 4) { // WK
+            // squares f1 (5), g1 (6) must be empty and not attacked
+            if (!get_bit(occupancies[BOTH],5) && !get_bit(occupancies[BOTH],6)) {
+                if (!square_attacked(4, BLACK) && !square_attacked(5, BLACK) && !square_attacked(6, BLACK)) {
+                    int move = encode_move(4,6,K,0,0,0,0,1);
+                    if (is_legal(move)) add_move(move_list, move);
+                }
+            }
+        }
+        if ((castling_rights & 2) && king_sq == 4) { // WQ
+            if (!get_bit(occupancies[BOTH],3) && !get_bit(occupancies[BOTH],2)) {
+                if (!square_attacked(4, BLACK) && !square_attacked(3, BLACK) && !square_attacked(2, BLACK)) {
+                    int move = encode_move(4,2,K,0,0,0,0,1);
+                    if (is_legal(move)) add_move(move_list, move);
+                }
+            }
+        }
+    } else {
+        int king_sq = get_lsb_index(bitboards[k]);
+        if ((castling_rights & 4) && king_sq == 60) { // BK
+            if (!get_bit(occupancies[BOTH],61) && !get_bit(occupancies[BOTH],62)) {
+                if (!square_attacked(60, WHITE) && !square_attacked(61, WHITE) && !square_attacked(62, WHITE)) {
+                    int move = encode_move(60,62,k,0,0,0,0,1);
+                    if (is_legal(move)) add_move(move_list, move);
+                }
+            }
+        }
+        if ((castling_rights & 8) && king_sq == 60) { // BQ
+            if (!get_bit(occupancies[BOTH],59) && !get_bit(occupancies[BOTH],58)) {
+                if (!square_attacked(60, WHITE) && !square_attacked(59, WHITE) && !square_attacked(58, WHITE)) {
+                    int move = encode_move(60,58,k,0,0,0,0,1);
+                    if (is_legal(move)) add_move(move_list, move);
+                }
+            }
+        }
+    }
+}
+
+int Board::get_piece_on_square(int square) const {
+    if (!is_valid_square(square)) return -1;
+    for (int p = P; p <= k; ++p) if (get_bit(bitboards[p], square)) return p;
+    return -1;
+}
+
+bool Board::square_attacked(int square, int attacker) const {
+    if (!is_valid_square(square)) return false;
+
+    // Pawn attacks
+    if (attacker == WHITE) {
+        // White pawn on square-7 or square-9 attacks
+        if (square-7 >=0 && (square%8) != 0 && get_bit(bitboards[P], square-7)) return true;
+        if (square-9 >=0 && (square%8) != 7 && get_bit(bitboards[P], square-9)) return true;
+    } else {
+        if (square+7 < 64 && (square%8) != 7 && get_bit(bitboards[p], square+7)) return true;
+        if (square+9 < 64 && (square%8) != 0 && get_bit(bitboards[p], square+9)) return true;
+    }
+
+    // Knights
+    U64 knight_attacks = get_knight_attacks(1ULL << square);
+    if (attacker == WHITE) { if (knight_attacks & bitboards[N]) return true; }
+    else { if (knight_attacks & bitboards[n]) return true; }
+
+    // King
+    U64 king_attacks = get_king_attacks(1ULL << square);
+    if (attacker == WHITE) { if (king_attacks & bitboards[K]) return true; }
+    else { if (king_attacks & bitboards[k]) return true; }
+
+    // Sliding pieces
+    U64 rook_like = get_magic_rook_attacks(square, occupancies[BOTH]);
+    if (attacker == WHITE) { if (rook_like & (bitboards[R] | bitboards[Q])) return true; }
+    else { if (rook_like & (bitboards[r] | bitboards[q])) return true; }
+
+    U64 bishop_like = get_magic_bishop_attacks(square, occupancies[BOTH]);
+    if (attacker == WHITE) { if (bishop_like & (bitboards[B] | bitboards[Q])) return true; }
+    else { if (bishop_like & (bitboards[b] | bitboards[q])) return true; }
+
+    return false;
+}
+
+bool Board::in_check(int color) const {
+    int king_sq = -1;
+    if (color == WHITE) king_sq = get_lsb_index(bitboards[K]); else king_sq = get_lsb_index(bitboards[k]);
+    if (king_sq < 0) return false;
+    return square_attacked(king_sq, color == WHITE ? BLACK : WHITE);
+}
+
+bool Board::make_move_inplace(int move) {
+    int src = get_move_source(move);
+    int tgt = get_move_target(move);
+    int piece = get_move_piece(move);
+    int promoted = get_move_promoted(move);
+    int is_capture = get_move_capture(move);
+    int is_double = get_move_double(move);
+    int is_ep = get_move_enpassant(move);
+    int is_castle = get_move_castling(move);
+
+    // Remove source piece
+    clear_bit(bitboards[piece], src);
+
+    // Handle captures
+    if (is_capture) {
+        if (is_ep) {
+            // captured pawn is behind the target for white, ahead for black
+            if (piece == P) {
+                int cap_sq = tgt - 8;
+                // remove black pawn at cap_sq
+                clear_bit(bitboards[p], cap_sq);
+                occupancies[BLACK] &= ~(1ULL << cap_sq);
+            } else if (piece == p) {
+                int cap_sq = tgt + 8;
+                clear_bit(bitboards[P], cap_sq);
+                occupancies[WHITE] &= ~(1ULL << cap_sq);
+            }
+        } else {
+            // normal capture: find and remove piece on target
+            for (int pp = P; pp <= k; ++pp) {
+                if (get_bit(bitboards[pp], tgt)) { clear_bit(bitboards[pp], tgt); break; }
+            }
+        }
+    }
+
+    // Move piece to target (handle promotion)
+    if (promoted) {
+        // promoted holds enum code (Q or q)
+        set_bit(bitboards[promoted], tgt);
+    } else {
+        set_bit(bitboards[piece], tgt);
+    }
+
+    // Castling rook movement
+    if (is_castle) {
+        if (piece == K) {
+            // white king e1->g1 (4->6), move rook h1(7)->f1(5)
+            if (src == 4 && tgt == 6) { clear_bit(bitboards[R],7); set_bit(bitboards[R],5); }
+            // white long e1->c1 (4->2) rook a1(0)->d1(3)
+            if (src == 4 && tgt == 2) { clear_bit(bitboards[R],0); set_bit(bitboards[R],3); }
+        } else if (piece == k) {
+            if (src == 60 && tgt == 62) { clear_bit(bitboards[r],63); set_bit(bitboards[r],61); }
+            if (src == 60 && tgt == 58) { clear_bit(bitboards[r],56); set_bit(bitboards[r],59); }
+        }
+    }
+
+    // Update occupancies
+    occupancies[WHITE] = 0ULL; occupancies[BLACK] = 0ULL;
+    for (int i = P; i <= K; ++i) occupancies[WHITE] |= bitboards[i];
+    for (int i = p; i <= k; ++i) occupancies[BLACK] |= bitboards[i];
+    occupancies[BOTH] = occupancies[WHITE] | occupancies[BLACK];
+
+    // Update en passant square
+    if (is_double) {
+        if (piece == P) en_passant_square = (src + tgt) / 2;
+        else if (piece == p) en_passant_square = (src + tgt) / 2;
+    } else {
+        en_passant_square = -1;
+    }
+
+    // Update castling rights: if king or rooks moved or captured
+    if (piece == K) { castling_rights &= ~3; }
+    if (piece == k) { castling_rights &= ~12; }
+    // rooks
+    if (src == 0 || tgt == 0) castling_rights &= ~2; // white queenside rook moved/captured
+    if (src == 7 || tgt == 7) castling_rights &= ~1; // white kingside rook
+    if (src == 56 || tgt == 56) castling_rights &= ~8; // black queenside
+    if (src == 63 || tgt == 63) castling_rights &= ~4; // black kingside
+
+    // Switch side
+    side_to_move = (side_to_move == WHITE) ? BLACK : WHITE;
+
+    return true;
+}
+
+std::string Board::to_fen() const {
+    std::ostringstream out;
+    for (int r = 7; r >= 0; --r) {
+        int empty = 0;
+        for (int f = 0; f < 8; ++f) {
+            int sq = r*8 + f;
+            int p = get_piece_on_square(sq);
+            if (p == -1) { empty++; }
+            else {
+                if (empty) { out << empty; empty = 0; }
+                char ch = "PNBRQKpnbrqk"[p];
+                out << ch;
+            }
+        }
+        if (empty) out << empty;
+        if (r) out << '/';
+    }
+    out << ' ' << (side_to_move==WHITE? 'w':'b') << ' ';
+    // castling
+    std::string cr = "";
+    if (castling_rights & 1) cr += 'K';
+    if (castling_rights & 2) cr += 'Q';
+    if (castling_rights & 4) cr += 'k';
+    if (castling_rights & 8) cr += 'q';
+    out << (cr.empty() ? string("-") : cr) << ' ';
+    if (en_passant_square >= 0) {
+        int r = en_passant_square/8, f = en_passant_square%8;
+        out << (char)('a'+f) << (char)('1'+r) << ' ';
+    } else out << "- ";
+    out << "0 1";
+    return out.str();
 }
 
 void init_magic_tables() {
