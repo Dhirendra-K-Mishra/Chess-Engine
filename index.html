@@ -47,7 +47,7 @@
         </div>
         <div class="player-card white-player active-player">
           <div class="avatar avatar-white">♔</div>
-          <div><strong>Shivi</strong><span>White · <b id="white-clock">10:00</b></span></div>
+          <div><strong>Midday</strong><span>White · <b id="white-clock">10:00</b></span></div>
           <div class="captured" id="black-captured"></div>
           <span class="turn-pill" id="turn-pill">YOUR TURN</span>
         </div>
@@ -55,6 +55,11 @@
 
       <aside class="right-panel panel">
         <div class="right-head"><div><div class="eyebrow">Live game</div><h2>Move history</h2></div><button class="icon-button" id="undo" aria-label="Undo move">↶</button></div>
+        <div class="analysis-card" id="analysis-card" data-state="idle">
+          <span class="analysis-kicker">Stockfish feedback</span>
+          <strong id="analysis-label">Ready to analyze</strong>
+          <small id="analysis-detail">Feedback appears after each move.</small>
+        </div>
         <div class="moves" id="moves"><p class="empty-state">The board is ready.<br>White moves first.</p></div>
         <div class="hint"><span>✦</span><p>Click a piece to see its available moves. This local board supports standard piece movement.</p></div>
       </aside>

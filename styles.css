@@ -26,6 +26,23 @@
 .square.in-check { box-shadow:inset 0 0 0 5px #b94a42, inset 0 0 30px rgba(156,37,29,.68); z-index:1; }
 .square.in-check .piece { position:relative; z-index:2; }
 
+/* Per-move engine feedback stays compact while still being easy to scan. */
+.analysis-card { margin:20px 0 0; padding:13px 14px; border:1px solid var(--line); border-left:3px solid var(--gold); background:rgba(255,255,255,.48); }
+.analysis-card span,.analysis-card strong,.analysis-card small { display:block; }
+.analysis-kicker { color:#9b7a42; font-size:9px; font-weight:700; letter-spacing:1px; text-transform:uppercase; }
+.analysis-card strong { margin-top:4px; color:var(--pine); font-size:14px; }
+.analysis-card small { margin-top:3px; color:var(--muted); font:10px/1.4 "DM Mono",monospace; }
+.analysis-card[data-state="pending"] { border-left-color:#d2a85e; }
+.analysis-card[data-state="pending"] strong { color:#9b7a42; }
+.analysis-card[data-state="error"] { border-left-color:#aa685b; }
+.analysis-card[data-state="error"] strong { color:#9a5349; }
+.move-row { grid-template-columns:28px 1fr 1fr; }
+.move-entry { display:flex; align-items:center; gap:5px; min-width:0; }
+.move-feedback { flex:0 0 auto; padding:2px 4px; border-radius:2px; color:white; font:8px/1 "Plus Jakarta Sans",sans-serif; letter-spacing:.1px; text-transform:uppercase; }
+.move-feedback.pending { color:#9a7a43; background:#eee0bb; animation:feedback-pulse 1.1s ease-in-out infinite alternate; }
+.move-feedback.brilliant { background:#7141a2; }.move-feedback.great { background:#278b82; }.move-feedback.excellent { background:#3f9e78; }.move-feedback.good { background:#639e68; }.move-feedback.normal { background:#8a948c; }.move-feedback.bad { background:#cf9b49; }.move-feedback.very-bad { background:#c46a42; }.move-feedback.blunder { background:#a74343; }.move-feedback.unavailable { background:#9b9084; }
+@keyframes feedback-pulse { from { opacity:.55; } to { opacity:1; } }
+
 @media (max-width:1200px) {
   .game-layout { grid-template-columns:minmax(470px,640px) minmax(245px,290px); gap:clamp(22px,3vw,42px); }
   .left-rail { display:none; }
