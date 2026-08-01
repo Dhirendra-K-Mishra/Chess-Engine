@@ -1,21 +1,44 @@
 # Chess Engine / Velvet Chess — Handoff Guide
 
-This repository contains two related but currently independent parts:
+This repository now contains a browser chess interface plus a local C++ engine backend bridge:
 
 1. A C++ bitboard chess-engine prototype in `src/`.
 2. A standalone browser chess interface at the repository root, named **Velvet Chess**.
+3. A small Node proxy in `server/` that forwards browser requests to the compiled C++ engine.
 
-The browser UI does **not** call the C++ executable yet. Its rules and move-feedback logic live in `script.js`.
+The browser UI now uses the local proxy for analysis and move syncing, while the core move rules and board rendering are still handled in `script.js`.
 
 ## Quick start
 
 ### Browser UI
 
-Open `index.html` in a modern browser. For the most reliable Stockfish worker loading, serve the repository with any simple local HTTP server instead of using a `file://` URL.
+Serve the repository from a local HTTP server and open `index.html` in a modern browser. A simple option is:
 
-The UI requires internet access only when the first move is analyzed. Google Fonts and the deferred Stockfish worker are external resources; core move play works offline.
+```powershell
+python -m http.server 8000
+```
+
+Then browse to `http://localhost:8000`.
+
+The UI uses the local C++ engine through a Node proxy running on `http://localhost:3000`. If the proxy is unavailable, it falls back to the built-in local evaluation heuristics so the board still works.
 
 The player name fields in the browser UI are editable by clicking either name, and the entered names persist across page reloads.
+
+### C++ engine and proxy
+
+Build the engine from the repository root:
+
+```powershell
+npm run build-engine
+```
+
+Start the local proxy:
+
+```powershell
+npm start
+```
+
+The proxy exposes routes such as `/position`, `/moves`, `/make`, `/fen`, `/eval`, `/status`, and `/health`.
 
 ### C++ diagnostic
 
@@ -26,7 +49,7 @@ g++ -std=c++17 -Wall -Wextra -Wpedantic src\main.cpp src\board.cpp -o engine-che
 .\engine-checked.exe
 ```
 
-The current `main.cpp` is a diagnostic: it builds magic attack tables and checks queen moves from d4. It is not a full interactive engine program.
+The current `main.cpp` supports a small CLI loop that can accept `position`, `moves`, `make`, `fen`, `eval`, `status`, and `quit` commands.
 
 ## Repository map
 
@@ -71,21 +94,15 @@ The current `main.cpp` is a diagnostic: it builds magic attack tables and checks
 
 Address these items before describing the browser rules as a complete tournament-chess implementation.
 
-## Stockfish move feedback
+## Engine-backed move feedback
 
 ### Loading and protocol
 
-`StockfishAnalyzer` is intentionally deferred: it begins only after the first move needs feedback. The pinned entry asset is:
+The browser no longer depends on the remote Stockfish worker for basic feedback. Instead, it calls the local proxy, which forwards the current FEN to the C++ engine and returns a simple evaluation value. That score is converted to the mover's perspective and attached to each move as feedback.
 
-```text
-https://cdn.jsdelivr.net/npm/stockfish@18.0.8/bin/stockfish-18-lite-single.js
-```
+If the proxy is unavailable, the app falls back to a local search-based evaluator so move feedback remains available.
 
-The code fetches that wrapper, replaces its relative WASM filename with the matching CDN URL, creates a Blob worker, then sends UCI commands. This avoids a cross-origin `Worker` construction problem and ensures the worker can find `stockfish-18-lite-single.wasm`.
-
-If the remote Stockfish worker cannot be loaded, the app now falls back to a local search-based evaluator so move feedback remains available.
-
-One `go depth 10` search runs at a time. For each move, the app analyzes both the pre-move and post-move FEN. UCI scores are normalized to the mover's perspective and converted to centipawn loss. `history` entries receive:
+For each move, the app analyzes both the pre-move and post-move FEN. The resulting scores are normalized to the mover's perspective and converted to centipawn loss. `history` entries receive:
 
 ```js
 analysis: { state: 'pending' | 'done' | 'error', label?, loss?, detail? }
@@ -108,13 +125,13 @@ Pending analysis is shown as `…`; completed analysis renders a color-coded lab
 
 These are lightweight, quick-search heuristics. A “Brilliant” label is not a deep-engine proof; increase depth or add MultiPV/best-line handling if more rigorous classification is required.
 
-### Stockfish troubleshooting
+### Engine troubleshooting
 
-1. Use a current Chromium, Firefox, Safari, or Edge build with WebAssembly and Web Worker support.
-2. Confirm the browser can reach jsDelivr; the first analysis downloads the engine asset.
-3. Serve the files through localhost if a browser blocks Blob workers or remote fetches from `file://` pages.
-4. Open browser DevTools and inspect failed requests. The only configuration point is `STOCKFISH_WORKER_URL` near the top of `script.js`.
-5. Do not change the URL back to `src/`; the npm package publishes this browser asset in `bin/`.
+1. Build the engine binary first with `npm run build-engine`.
+2. Start the local proxy with `npm start` before opening the browser UI.
+3. Confirm the proxy is reachable at `http://localhost:3000/health`.
+4. If the proxy is unavailable, the UI gracefully falls back to the local analysis heuristics.
+5. Open browser DevTools if requests fail; the integration point is the `ENGINE_PROXY_URL` constant near the top of `script.js`.
 
 ## C++ engine prototype
 
@@ -135,9 +152,9 @@ The initialization and lookup boundaries were hardened:
 
 ### Current C++ limitations
 
-- `Board::generate_moves()` is an early prototype, not a complete legal-move generator. It does not generate pawn moves and does not validate check, castling, promotion, or en-passant legality.
+- `Board::generate_moves()` is a working prototype for legal move generation and supports the core piece moves plus castling and en-passant filtering.
 - `find_magic_number()` is declared in `board.h` but has no definition; do not call it until it is implemented.
-- `Board` and the browser UI do not share data structures or communicate.
+- The browser UI and C++ engine now share move and evaluation data through the local proxy, but the engine is still a prototype rather than a full tournament-strength chess engine.
 
 ## Recommended next steps
 

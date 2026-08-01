@@ -102,7 +102,7 @@ function analyzeMoveLocal(entry) {
   return Math.max(0, bestScore - playedScore);
 }
 
-const STOCKFISH_WORKER_URL = 'https://cdn.jsdelivr.net/npm/stockfish@18.0.8/bin/stockfish-18-lite-single.js';
+const ENGINE_PROXY_URL = 'http://localhost:3000';
 
 function parseFen(fen) {
   const [placement, active, , ep] = fen.split(' ');
@@ -142,77 +142,35 @@ function searchPosition(position, color, ep, depth, alpha = -Infinity, beta = In
   return best;
 }
 
-class StockfishAnalyzer {
+class ProxyAnalyzer {
   constructor() {
-    this.worker = null;
-    this.queue = [];
-    this.current = null;
-    this.ready = null;
-    this.failed = false;
-    this.useLocal = false;
+    this.ready = Promise.resolve();
   }
 
   start() {
-    if (this.ready) return this.ready;
-    this.ready = fetch(STOCKFISH_WORKER_URL)
-      .then(response => {
-        if (!response.ok) throw new Error('The Stockfish worker could not be downloaded.');
-        return response.text();
-      })
-      .then(source => new Promise((resolve, reject) => {
-        try {
-          const wasmUrl = STOCKFISH_WORKER_URL.replace(/\.js$/, '.wasm');
-          const workerSource = source.replaceAll('stockfish-18-lite-single.wasm', wasmUrl);
-          const loader = URL.createObjectURL(new Blob([workerSource], { type: 'application/javascript' }));
-          this.worker = new Worker(loader);
-          URL.revokeObjectURL(loader);
-          this.worker.onmessage = event => this.receive(String(event.data));
-          this.worker.onerror = () => this.fail(new Error('The Stockfish worker could not be loaded.'));
-          this.readyResolve = resolve;
-          this.readyReject = reject;
-          this.worker.postMessage('uci');
-          this.worker.postMessage('isready');
-        } catch (err) {
-          reject(err);
-        }
-      }))
-      .catch(error => {
-        this.useLocal = true;
-        console.warn('Stockfish load failed. Using local engine instead:', error);
-      });
     return this.ready;
   }
 
-  receive(line) {
-    if (line === 'readyok') { this.readyResolve?.(); return; }
-    if (!this.current) return;
-    const score = line.match(/\bscore\s+(cp|mate)\s+(-?\d+)/);
-    if (score) this.current.score = { type: score[1], value: Number(score[2]) };
-    if (line.startsWith('bestmove ')) {
-      const job = this.current;
-      this.current = null;
-      job.resolve(job.score || { type: 'cp', value: 0 });
-      this.drain();
-    }
-  }
-
   analyze(fen) {
-    return this.start().then(() => {
-      if (this.useLocal || !this.worker) {
-        return { type: 'cp', value: this.localAnalyze(fen) };
-      }
-      return new Promise((resolve, reject) => {
-        this.queue.push({ fen, resolve, reject, score: null });
-        this.drain();
-      });
-    }).catch(() => ({ type: 'cp', value: this.localAnalyze(fen) }));
-  }
+    return this.start()
+      .then(async () => {
+        const positionResponse = await fetch(`${ENGINE_PROXY_URL}/position`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fen })
+        });
+        if (!positionResponse.ok) throw new Error('The engine proxy rejected the position request.');
 
-  drain() {
-    if (this.current || !this.queue.length || this.failed || this.useLocal || !this.worker) return;
-    this.current = this.queue.shift();
-    this.worker.postMessage(`position fen ${this.current.fen}`);
-    this.worker.postMessage('go depth 10');
+        const evalResponse = await fetch(`${ENGINE_PROXY_URL}/eval`);
+        if (!evalResponse.ok) throw new Error('The engine proxy rejected the eval request.');
+
+        const data = await evalResponse.json();
+        return { type: 'cp', value: Number(data.eval || 0) };
+      })
+      .catch(error => {
+        console.warn('Engine proxy unavailable; using local fallback analysis.', error);
+        return { type: 'cp', value: this.localAnalyze(fen) };
+      });
   }
 
   localAnalyze(fen) {
@@ -221,7 +179,7 @@ class StockfishAnalyzer {
   }
 }
 
-const analyzer = new StockfishAnalyzer();
+const analyzer = new ProxyAnalyzer();
 
 const freshBoard = () => [
   ['r','n','b','q','k','b','n','r'], Array(8).fill('p'), ...Array.from({length:4}, () => Array(8).fill(null)),
@@ -274,6 +232,43 @@ function isSacrificialMove(fromR, fromC, move, piece) {
   const value=PIECE_VALUE[piece.toLowerCase()] || 0;
   const after=applyMove(board,fromR,fromC,move);
   return value >= 3 && !move.enPassant && !board[move.r][move.c] && squareAttacked(move.r,move.c,other(side(piece)),after);
+}
+
+async function syncMoveToEngine(beforeFen, moveNotation) {
+  try {
+    await fetch(`${ENGINE_PROXY_URL}/position`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fen: beforeFen })
+    });
+    await fetch(`${ENGINE_PROXY_URL}/make`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ move: moveNotation })
+    });
+  } catch (error) {
+    console.warn('Could not sync the move with the C++ engine.', error);
+  }
+}
+
+async function syncEngineHistory(entries = history) {
+  try {
+    await fetch(`${ENGINE_PROXY_URL}/position`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fen: 'startpos' })
+    });
+    for (const entry of entries) {
+      const move = `${entry.from}${entry.to}`;
+      await fetch(`${ENGINE_PROXY_URL}/make`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ move })
+      });
+    }
+  } catch (error) {
+    console.warn('Could not replay the game history to the C++ engine.', error);
+  }
 }
 
 function queueMoveAnalysis(entry, beforeFen, afterFen, sacrifice, version) {
@@ -443,6 +438,8 @@ function makeMove(fromR, fromC, move) {
   const piece=board[fromR][fromC], taken=move.enPassant ? board[fromR][move.c] : board[move.r][move.c];
   const beforeFen=positionToFen(board,turn,enPassant), sacrifice=isSacrificialMove(fromR,fromC,move,piece);
   const entry={from:nameAt(fromR,fromC),to:nameAt(move.r,move.c),piece,taken,board:cloneBoard(board),enPassant:enPassant ? {...enPassant}:null,captured:{w:[...captured.w],b:[...captured.b]}};
+  const moveNotation=`${entry.from}${entry.to}`;
+  void syncMoveToEngine(beforeFen, moveNotation);
   history.push(entry);
   board=applyMove(board,fromR,fromC,move); if(taken) captured[side(taken)].push(taken);
   enPassant=piece.toLowerCase()==='p' && Math.abs(move.r-fromR)===2 ? {r:(move.r+fromR)/2,c:fromC} : null;
@@ -461,11 +458,11 @@ function moveMarkup(move) {
 function renderMoves() { const el=document.getElementById('moves'); if(!history.length) { el.innerHTML='<p class="empty-state">The board is ready.<br>White moves first.</p>'; return; } let html=''; for(let i=0;i<history.length;i+=2) { const a=history[i], b=history[i+1]; html+=`<div class="move-row"><span>${i/2+1}.</span>${moveMarkup(a)}${moveMarkup(b)}</div>`; } el.innerHTML=html; el.scrollTop=el.scrollHeight; }
 function format(time) { return `${String(Math.floor(time/60)).padStart(2,'0')}:${String(time%60).padStart(2,'0')}`; }
 function tick() { if(gameOver) return; clocks[turn]=Math.max(0,clocks[turn]-1); document.getElementById(turn==='w'?'white-clock':'black-clock').textContent=format(clocks[turn]); }
-function reset() { gameVersion++; board=freshBoard(); turn='w'; selected=null; legal=[]; history=[]; captured={w:[],b:[]}; enPassant=null; gameOver=''; clocks={w:600,b:600}; document.getElementById('white-clock').textContent='10:00'; document.getElementById('black-clock').textContent='10:00'; render(); toast('New game started'); }
+function reset() { gameVersion++; board=freshBoard(); turn='w'; selected=null; legal=[]; history=[]; captured={w:[],b:[]}; enPassant=null; gameOver=''; clocks={w:600,b:600}; document.getElementById('white-clock').textContent='10:00'; document.getElementById('black-clock').textContent='10:00'; render(); toast('New game started'); void syncEngineHistory([]); }
 function toast(message) { const el=document.getElementById('toast'); el.textContent=message; el.classList.add('show'); setTimeout(()=>el.classList.remove('show'),1800); }
 
 document.getElementById('new-game').onclick=reset;
-document.getElementById('undo').onclick=()=>{ const last=history.pop(); if(!last) return; gameVersion++; board=cloneBoard(last.board); enPassant=last.enPassant; captured={w:[...last.captured.w],b:[...last.captured.b]}; turn=side(last.piece); selected=null; legal=[]; gameOver=''; render(); };
+document.getElementById('undo').onclick=()=>{ const last=history.pop(); if(!last) return; gameVersion++; board=cloneBoard(last.board); enPassant=last.enPassant; captured={w:[...last.captured.w],b:[...last.captured.b]}; turn=side(last.piece); selected=null; legal=[]; gameOver=''; render(); void syncEngineHistory(history); };
 document.getElementById('flip-board').onclick=()=>{flipped=!flipped;render();};
 document.getElementById('resign').onclick=()=>{if(!gameOver){gameOver=`${turn==='w'?whiteName:blackName} resigned`;render();toast(gameOver);}};
 document.getElementById('white-name').onclick = () => {

@@ -35,17 +35,17 @@ public:
     void reset_board();
     void print_board();
 
-    U64 get_white_pawn_single_pushes();
-    U64 get_white_pawn_double_pushes();
-    U64 get_white_pawn_attacks();
-    U64 get_white_pawn_captures();
-    U64 get_knight_attacks(U64 knights);
-    U64 get_king_attacks(U64 king);
+    U64 get_white_pawn_single_pushes() const;
+    U64 get_white_pawn_double_pushes() const;
+    U64 get_white_pawn_attacks() const;
+    U64 get_white_pawn_captures() const;
+    U64 get_knight_attacks(U64 knights) const;
+    U64 get_king_attacks(U64 king) const;
 
-    U64 find_magic_number(int square, int relevant_bits, int bishop);
+    U64 find_magic_number(int square, int relevant_bits, int bishop) const;
 
-    U64 get_magic_rook_attacks(int square, U64 blockers);
-    U64 get_magic_bishop_attacks(int square, U64 blockers);
+    U64 get_magic_rook_attacks(int square, U64 blockers) const;
+    U64 get_magic_bishop_attacks(int square, U64 blockers) const;
 
     void generate_moves(MoveList *move_list);
     bool make_move_inplace(int move);
@@ -53,6 +53,8 @@ public:
     bool square_attacked(int square, int attacker) const;
     int get_piece_on_square(int square) const;
     std::string to_fen() const;
+    bool set_fen(const std::string &fen);
+    int material_score() const;
 };
 
 #endif

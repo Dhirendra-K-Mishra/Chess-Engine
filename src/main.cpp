@@ -1,4 +1,6 @@
 #include <iostream>
+#include <string>
+#include <sstream>
 #include "board.h"
 #include "operation.h" // Needed for get_bit
 
@@ -21,13 +23,19 @@ std::string square_to_algebraic(int square) {
         return "--";
     }
 
-    std::string files = "abcdefgh";
-    std::string ranks = "12345678";
-    
+    const std::string files = "abcdefgh";
+    const std::string ranks = "12345678";
     int f = square % 8;
     int r = square / 8;
-    
     return std::string(1, files[f]) + std::string(1, ranks[r]);
+}
+
+int algebraic_to_square(const std::string &alg) {
+    if (alg.size() != 2) return -1;
+    int file = alg[0] - 'a';
+    int rank = alg[1] - '1';
+    if (file < 0 || file > 7 || rank < 0 || rank > 7) return -1;
+    return rank * 8 + file;
 }
 
 void print_bb(U64 bb) {
@@ -43,51 +51,101 @@ void print_bb(U64 bb) {
     std::cout << "\n   a b c d e f g h\n\n";
 }
 
-int main(){
-    std::cout << "--- CHESS ENGINE DIAGNOSTIC ---" << std::endl;
+std::string move_to_coord(int move) {
+    std::string coord = square_to_algebraic(get_move_source(move)) + square_to_algebraic(get_move_target(move));
+    int promoted = get_move_promoted(move);
+    if (promoted) {
+        coord.push_back(" PNBRQKpnbrqk"[promoted]);
+    }
+    return coord;
+}
 
-    // 1. INITIALIZE
+bool parse_move_string(const std::string &move_str, int &source, int &target) {
+    if (move_str.size() < 4) return false;
+    source = algebraic_to_square(move_str.substr(0, 2));
+    target = algebraic_to_square(move_str.substr(2, 2));
+    return source >= 0 && target >= 0;
+}
+
+int main() {
     init_magic_tables();
 
-    // 2. MEMORY ADDRESS TEST
-    // This proves if main.cpp and board.cpp are sharing the same array
-    std::cout << "Memory Address of rook_attacks: " << (void*)&rook_attacks[27][0] << std::endl;
-
-    // 3. DIRECT GLOBAL TABLE TEST
-    // We check square 27 (d4) with 0 blockers (index 0)
-    U64 d4_rook_raw = rook_attacks[27][0];
-    std::cout << "Raw Data at rook_attacks[27][0]: " << d4_rook_raw << std::endl;
-    
-    if (d4_rook_raw == 0) {
-        std::cout << "!! ALERT: Global table is empty in main.cpp. Check 'extern' usage !!" << std::endl;
-    } else {
-        std::cout << "SUCCESS: Global table contains data. Printing Rook North/South/East/West Ray:" << std::endl;
-        print_bb(d4_rook_raw);
-    }
-
-    // 4. FULL ENGINE TEST (The Queen)
     Board board;
-    // Clear everything
-    for (int i = 0; i < 12; i++) board.bitboards[i] = 0ULL;
-    for (int i = 0; i < 3; i++) board.occupancies[i] = 0ULL;
-    
-    // Set White Queen on d4 (27)
-    set_bit(board.bitboards[Q], 27);
-    board.occupancies[WHITE] |= (1ULL << 27);
-    board.occupancies[BOTH] |= (1ULL << 27);
-    board.side_to_move = WHITE;
+    std::string line;
 
-    MoveList move_list;
-    board.generate_moves(&move_list);
+    while (std::getline(std::cin, line)) {
+        if (line.empty()) continue;
 
-    std::cout << "Engine Results: Generated " << move_list.count << " moves for Queen on d4." << std::endl;
-
-    // List first 5 moves for verification
-    for (int i = 0; i < (move_list.count > 5 ? 5 : move_list.count); i++) {
-        int m = move_list.moves[i];
-        std::cout << "Move " << i + 1 << ": " << get_move_source(m) << " -> " << get_move_target(m) << std::endl;
+        if (line.rfind("position ", 0) == 0) {
+            std::string fen = line.substr(9);
+            if (fen.empty() || fen == "startpos") {
+                board.reset_board();
+                std::cout << "ok" << std::endl;
+                continue;
+            }
+            if (board.set_fen(fen)) {
+                std::cout << "ok" << std::endl;
+            } else {
+                std::cout << "error invalid fen" << std::endl;
+            }
+        } else if (line.rfind("go", 0) == 0) {
+            MoveList moves;
+            board.generate_moves(&moves);
+            if (moves.count == 0) {
+                std::cout << "bestmove 0000" << std::endl;
+            } else {
+                std::cout << "bestmove " << move_to_coord(moves.moves[0]) << std::endl;
+            }
+        } else if (line.rfind("eval", 0) == 0) {
+            std::cout << board.material_score() << std::endl;
+        } else if (line.rfind("fen", 0) == 0) {
+            std::cout << board.to_fen() << std::endl;
+        } else if (line.rfind("moves", 0) == 0) {
+            MoveList moves;
+            board.generate_moves(&moves);
+            for (int i = 0; i < moves.count; ++i) {
+                if (i) std::cout << ' ';
+                std::cout << move_to_coord(moves.moves[i]);
+            }
+            std::cout << std::endl;
+        } else if (line.rfind("status", 0) == 0) {
+            MoveList moves;
+            board.generate_moves(&moves);
+            bool in_check_flag = board.in_check(board.side_to_move);
+            if (moves.count == 0) {
+                if (in_check_flag) std::cout << "state checkmate";
+                else std::cout << "state stalemate";
+            } else if (in_check_flag) {
+                std::cout << "state check";
+            } else {
+                std::cout << "state ok";
+            }
+            std::cout << " turn " << (board.side_to_move == WHITE ? 'w' : 'b') << std::endl;
+        } else if (line.rfind("make ", 0) == 0) {
+            std::string move_str = line.substr(5);
+            int source, target;
+            if (!parse_move_string(move_str, source, target)) {
+                std::cout << "error invalid move" << std::endl;
+                continue;
+            }
+            MoveList moves;
+            board.generate_moves(&moves);
+            bool found = false;
+            for (int i = 0; i < moves.count; ++i) {
+                int m = moves.moves[i];
+                if (get_move_source(m) == source && get_move_target(m) == target) {
+                    board.make_move_inplace(m);
+                    found = true;
+                    break;
+                }
+            }
+            std::cout << (found ? "ok" : "error invalid move") << std::endl;
+        } else if (line == "quit" || line == "exit") {
+            break;
+        } else {
+            std::cout << "unknown command" << std::endl;
+        }
     }
 
     return 0;
-
 }

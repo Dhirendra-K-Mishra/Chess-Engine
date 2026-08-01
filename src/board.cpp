@@ -128,7 +128,7 @@ void Board::print_board() {
     std::cout << "Side to move: " << (side_to_move == WHITE ? "White" : "Black") << "\n";
 }
 
-U64 Board::get_white_pawn_single_pushes() {
+U64 Board::get_white_pawn_single_pushes() const {
     // 1. Shift all white pawns North by 1 rank (8 squares)
     U64 pushes = bitboards[P] << 8;
 
@@ -140,7 +140,7 @@ U64 Board::get_white_pawn_single_pushes() {
     return pushes;
 }
 
-U64 Board::get_white_pawn_double_pushes() {
+U64 Board::get_white_pawn_double_pushes() const {
     // 1. Take the valid single pushes. This guarantees the square exactly in front is empty.
     U64 single_pushes = get_white_pawn_single_pushes();
 
@@ -155,7 +155,7 @@ U64 Board::get_white_pawn_double_pushes() {
     return double_pushes & RANK_4 & ~occupancies[BOTH];
 }
 
-U64 Board::get_white_pawn_attacks() {
+U64 Board::get_white_pawn_attacks() const {
     const U64 NOT_A_FILE = 0xFEFEFEFEFEFEFEFEULL;
     const U64 NOT_H_FILE = 0x7F7F7F7F7F7F7F7FULL;
 
@@ -171,12 +171,12 @@ U64 Board::get_white_pawn_attacks() {
     return attacks_left | attacks_right;
 }
 
-U64 Board::get_white_pawn_captures() {
+U64 Board::get_white_pawn_captures() const {
     // A capture is simply an attack square that contains an enemy piece
     return get_white_pawn_attacks() & occupancies[BLACK];
 }
 
-U64 Board::get_knight_attacks(U64 knights) {
+U64 Board::get_knight_attacks(U64 knights) const {
     // File Masks to prevent edge wrapping
     const U64 NOT_A_FILE  = 0xFEFEFEFEFEFEFEFEULL; // Excludes the A file
     const U64 NOT_AB_FILE = 0xFCFCFCFCFCFCFCFCULL; // Excludes the A and B files
@@ -200,7 +200,7 @@ U64 Board::get_knight_attacks(U64 knights) {
     return attacks;
 }
 
-U64 Board::get_king_attacks(U64 king) {
+U64 Board::get_king_attacks(U64 king) const {
     const U64 NOT_A_FILE = 0xFEFEFEFEFEFEFEFEULL;
     const U64 NOT_H_FILE = 0x7F7F7F7F7F7F7F7FULL;
 
@@ -356,7 +356,7 @@ U64 bishop_attacks_on_the_fly(int square, U64 block) {
     return attacks;
 }
 
-U64 Board::get_magic_rook_attacks(int square, U64 blockers) {
+U64 Board::get_magic_rook_attacks(int square, U64 blockers) const {
     if (!is_valid_square(square)) {
         return 0ULL;
     }
@@ -374,7 +374,7 @@ U64 Board::get_magic_rook_attacks(int square, U64 blockers) {
     return magic_index >= 0 && magic_index < 4096 ? rook_attacks[square][magic_index] : 0ULL;
 }
 
-U64 Board::get_magic_bishop_attacks(int square, U64 blockers) {
+U64 Board::get_magic_bishop_attacks(int square, U64 blockers) const {
     if (!is_valid_square(square)) {
         return 0ULL;
     }
@@ -803,19 +803,99 @@ std::string Board::to_fen() const {
         if (r) out << '/';
     }
     out << ' ' << (side_to_move==WHITE? 'w':'b') << ' ';
-    // castling
     std::string cr = "";
     if (castling_rights & 1) cr += 'K';
     if (castling_rights & 2) cr += 'Q';
     if (castling_rights & 4) cr += 'k';
     if (castling_rights & 8) cr += 'q';
-    out << (cr.empty() ? string("-") : cr) << ' ';
+    out << (cr.empty() ? std::string("-") : cr) << ' ';
     if (en_passant_square >= 0) {
         int r = en_passant_square/8, f = en_passant_square%8;
-        out << (char)('a'+f) << (char)('1'+r) << ' ';
+        out << static_cast<char>('a'+f) << static_cast<char>('1'+r) << ' ';
     } else out << "- ";
     out << "0 1";
     return out.str();
+}
+
+bool Board::set_fen(const std::string &fen) {
+    Board temp;
+    temp.reset_board();
+
+    std::istringstream iss(fen);
+    std::string piece_placement, active_color, castling, enpassant;
+    if (!(iss >> piece_placement >> active_color >> castling >> enpassant)) {
+        return false;
+    }
+
+    for (int i = 0, rank = 7, file = 0; i < (int)piece_placement.size(); ++i) {
+        char ch = piece_placement[i];
+        if (ch == '/') {
+            rank--; file = 0;
+            continue;
+        }
+        if (std::isdigit(ch)) {
+            file += ch - '0';
+            continue;
+        }
+
+        int sq = rank * 8 + file;
+        file++;
+        switch (ch) {
+            case 'P': set_bit(temp.bitboards[P], sq); temp.occupancies[WHITE] |= 1ULL << sq; break;
+            case 'N': set_bit(temp.bitboards[N], sq); temp.occupancies[WHITE] |= 1ULL << sq; break;
+            case 'B': set_bit(temp.bitboards[B], sq); temp.occupancies[WHITE] |= 1ULL << sq; break;
+            case 'R': set_bit(temp.bitboards[R], sq); temp.occupancies[WHITE] |= 1ULL << sq; break;
+            case 'Q': set_bit(temp.bitboards[Q], sq); temp.occupancies[WHITE] |= 1ULL << sq; break;
+            case 'K': set_bit(temp.bitboards[K], sq); temp.occupancies[WHITE] |= 1ULL << sq; break;
+            case 'p': set_bit(temp.bitboards[p], sq); temp.occupancies[BLACK] |= 1ULL << sq; break;
+            case 'n': set_bit(temp.bitboards[n], sq); temp.occupancies[BLACK] |= 1ULL << sq; break;
+            case 'b': set_bit(temp.bitboards[b], sq); temp.occupancies[BLACK] |= 1ULL << sq; break;
+            case 'r': set_bit(temp.bitboards[r], sq); temp.occupancies[BLACK] |= 1ULL << sq; break;
+            case 'q': set_bit(temp.bitboards[q], sq); temp.occupancies[BLACK] |= 1ULL << sq; break;
+            case 'k': set_bit(temp.bitboards[k], sq); temp.occupancies[BLACK] |= 1ULL << sq; break;
+            default: return false;
+        }
+    }
+
+    temp.occupancies[BOTH] = temp.occupancies[WHITE] | temp.occupancies[BLACK];
+    temp.side_to_move = (active_color == "w") ? WHITE : BLACK;
+    temp.castling_rights = 0;
+    if (castling.find('K') != std::string::npos) temp.castling_rights |= 1;
+    if (castling.find('Q') != std::string::npos) temp.castling_rights |= 2;
+    if (castling.find('k') != std::string::npos) temp.castling_rights |= 4;
+    if (castling.find('q') != std::string::npos) temp.castling_rights |= 8;
+
+    if (enpassant == "-") {
+        temp.en_passant_square = -1;
+    } else if (enpassant.size() == 2) {
+        int file = enpassant[0] - 'a';
+        int rank = enpassant[1] - '1';
+        if (file < 0 || file > 7 || rank < 0 || rank > 7) return false;
+        temp.en_passant_square = rank * 8 + file;
+    } else {
+        return false;
+    }
+
+    *this = temp;
+    return true;
+}
+
+int Board::material_score() const {
+    int score = 0;
+    auto add_material = [&](int piece, int value) {
+        score += count_bits(bitboards[piece]) * value;
+    };
+    add_material(P, 100);
+    add_material(N, 320);
+    add_material(B, 330);
+    add_material(R, 500);
+    add_material(Q, 900);
+    add_material(p, -100);
+    add_material(n, -320);
+    add_material(b, -330);
+    add_material(r, -500);
+    add_material(q, -900);
+    return score;
 }
 
 void init_magic_tables() {
